@@ -24,7 +24,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; col
 /* cartões: duas colunas de 384px à direita. Três linhas de meios cartões (Carga | Assuntos,
    Modelos | Telemetria, Spaces | Tokens) sobre Ferramentas | Tempo (#2724). */
 .cartoes { position: absolute; left: 1106px; top: 26px; width: 782px; height: 1028px; }
-.vidro { position: absolute; box-sizing: border-box; padding: 22px 22px 18px; background: linear-gradient(160deg, #262a3a, #10121a); border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 26px; overflow: hidden; }
+.vidro { position: absolute; box-sizing: border-box; contain: strict; padding: 22px 22px 18px; background: linear-gradient(160deg, #262a3a, #10121a); border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 26px; overflow: hidden; }
 .titulo { margin: 0; font-size: 19px; font-weight: 500; }
 .titulo .sub { font-size: 14px; font-weight: 400; color: #a7adbb; }
 .canto { position: absolute; right: 22px; top: 22px; font-size: 16px; color: #c7cbe0; }
@@ -114,9 +114,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; col
 .completo .vidro { background: linear-gradient(160deg, rgba(60, 66, 84, 0.5), rgba(16, 18, 26, 0.6)); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4); }
 .completo .c-tempo { background: linear-gradient(160deg, #24308f, #121a5c); }
 .completo .faixa i { transition: height 0.6s ease; }
+/* Na TV as barras saltam sem transição: 60 + 6 transições a cada resumo pesam no Chromium 87. */
+.tv .barras i, .tv .trilho-assunto i { transition: none; }
 
 /* Balões (#3490): entram piscando, ficam ~3 s e somem, como na maquete; leves nos dois perfis. */
-.balao { position: absolute; left: 0; top: 0; width: 1060px; height: 1080px; pointer-events: none; opacity: 0; }
+.balao { position: absolute; left: 0; top: 0; width: 1060px; height: 1080px; pointer-events: none; opacity: 0; will-change: opacity; }
 .balao.vez-a { animation: balaoA 4.2s ease-out forwards; }
 .balao.vez-b { animation: balaoB 4.2s ease-out forwards; }
 @keyframes balaoA { 0% { opacity: 0; } 6% { opacity: 1; } 10% { opacity: 0.3; } 14% { opacity: 1; } 78% { opacity: 1; } 100% { opacity: 0; } }
@@ -127,3 +129,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; col
 .balao-caixa { position: absolute; width: 330px; height: 56px; box-sizing: border-box; padding: 8px 12px; border: 1.5px solid; background: rgba(11, 12, 20, 0.86); display: flex; flex-direction: column; justify-content: center; overflow: hidden; font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; }
 .balao-l1 { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .balao-l2 { font-size: 13px; color: #c7cdff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* `?diag`: fps, pior quadro e tamanho do canvas, num canto (painel.js, ligarDiag). */
+#diag { position: fixed; right: 8px; top: 8px; z-index: 9; padding: 4px 8px; background: rgba(0, 0, 0, 0.75); color: #5ee3a1; font: 14px/1.3 Consolas, monospace; }

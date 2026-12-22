@@ -25,9 +25,8 @@
   // Retângulo do canvas na tela de 1920×1080 (esquerda, topo, largura, altura): só a área do anel
   // com os espinhos crescidos (1,9×). Menos pixel por quadro do que o quadrado de 1080.
   var QUADRO = [85, 115, 920, 890];
-  // Placa lenta (medido no Chromium 87 com WebGL em software: 56 fps na resolução cheia, 59,5 a
-  // 0,75): a cada 120 quadros, se mais de 1 em 5 passou de 20 ms, o canvas desce um degrau.
-  var FATORES_LEVES = [0.75, 0.5];
+  // Pixels da tela por pixel do desenho: até 2× (TV 4K); o desenho do anel custa 1–2 ms por quadro.
+  var FATOR_MAX = 2;
   var CORES_FIO = [
     "#7a8cff",
     "#3ee6d1",
@@ -193,6 +192,7 @@
     "uniform vec2 uCentro;",
     "uniform float uTempo;",
     "uniform float uRot;",
+    "uniform float uPx;", // pixels do desenho por pixel da tela: borda suave sem antialias
     "uniform vec4 uEv[2];", // (fio do centro, início em s, ângulo da ponta do fio, -)
     "uniform vec3 uEvCor[2];",
     "vec4 tela(vec2 p) {",
@@ -217,7 +217,7 @@
     "attribute float aLigado;",
     "uniform float uModo;",
     "varying vec4 vCor;",
-    "varying vec3 vTraco;", // distância ao centro da linha (px), meia largura, fração
+    "varying vec3 vTraco;", // distância ao centro da linha e meia largura (px da tela), fração
     "varying vec2 vCabeca;", // início e tamanho do traço do pulso (0 = linha inteira)
     "float suave(float x) { return x * x * (3.0 - 2.0 * x); }",
     "void main() {",
@@ -251,12 +251,12 @@
     "      return;",
     "    }",
     "  }",
-    "  float borda = largura * 0.5 + 1.0;",
+    "  float borda = largura * 0.5 + uPx;",
     "  vec2 p = aGeo.xy + aGeo.zw * (aFio.x * borda);",
     "  float c = cos(uRot); float s = sin(uRot);",
     "  gl_Position = tela(uCentro + vec2(p.x * c - p.y * s, p.x * s + p.y * c));",
     "  vCor = cor;",
-    "  vTraco = vec3(aFio.x * borda, largura * 0.5, aFio.y);",
+    "  vTraco = vec3(aFio.x * borda / uPx, largura * 0.5 / uPx, aFio.y);",
     "  vCabeca = cabeca;",
     "}",
   ].join("\n");
@@ -266,7 +266,7 @@
     "varying vec3 vTraco;",
     "varying vec2 vCabeca;",
     "void main() {",
-    "  float a = clamp(vTraco.y + 0.5 - abs(vTraco.x), 0.0, 1.0);",
+    "  float a = 1.0 - smoothstep(vTraco.y - 0.5, vTraco.y + 0.5, abs(vTraco.x));",
     "  if (vCabeca.y > 0.0) {",
     "    float fim = vCabeca.x + vCabeca.y;",
     "    a *= smoothstep(vCabeca.x, vCabeca.x + 0.008, vTraco.z);",
@@ -284,7 +284,7 @@
     "attribute vec2 aComp;", // comprimento antes e depois do último resumo
     "uniform float uTroca;",
     "varying vec4 vCor;",
-    "varying vec3 vForma;", // posição local (px) e raio ou meia largura
+    "varying vec3 vForma;", // posição local e raio ou meia largura (px da tela)
     "float pisca(float u) {",
     "  if (u <= 0.0 || u >= 1.0) return 0.0;",
     "  if (u < 0.04) return u / 0.04;",
@@ -315,13 +315,13 @@
     "  float len = comp * escala;",
     "  vec2 p;",
     "  if (aInfo.z < 0.5) {",
-    "    float borda = largura * 0.5 + 1.0;",
+    "    float borda = largura * 0.5 + uPx;",
     "    p = aBase.xy + dir * (len * aInfo.y) + vec2(-dir.y, dir.x) * (aInfo.x * borda);",
-    "    vForma = vec3(aInfo.x * borda, 0.0, largura * 0.5);",
+    "    vForma = vec3(aInfo.x * borda, 0.0, largura * 0.5) / uPx;",
     "  } else {",
     "    float r = 1.8 * escala;",
-    "    p = aBase.xy + dir * len + aInfo.xy * (r + 1.0);",
-    "    vForma = vec3(aInfo.xy * (r + 1.0), r);",
+    "    p = aBase.xy + dir * len + aInfo.xy * (r + uPx);",
+    "    vForma = vec3(aInfo.xy * (r + uPx), r) / uPx;",
     "  }",
     "  gl_Position = tela(uCentro + p);",
     "  vCor = vec4(mix(vec3(0.875, 0.894, 1.0), corEv, brilho), mix(op, 1.0, brilho));",
@@ -332,7 +332,8 @@
     "varying vec4 vCor;",
     "varying vec3 vForma;",
     "void main() {",
-    "  float a = clamp(vForma.z + 0.5 - length(vForma.xy), 0.0, 1.0) * vCor.a;",
+    "  float a = 1.0 - smoothstep(vForma.z - 0.5, vForma.z + 0.5, length(vForma.xy));",
+    "  a *= vCor.a;",
     "  gl_FragColor = vec4(vCor.rgb * a, a);",
     "}",
   ].join("\n");
@@ -450,7 +451,7 @@
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error("link");
     var u = {};
-    var nomes = ["uCentro", "uTempo", "uRot", "uEv", "uEvCor", "uModo", "uTroca"];
+    var nomes = ["uCentro", "uTempo", "uRot", "uPx", "uEv", "uEvCor", "uModo", "uTroca"];
     for (var k = 0; k < nomes.length; k++) u[nomes[k]] = gl.getUniformLocation(p, nomes[k]);
     return { p: p, atributos: atributos, u: u };
   }
@@ -463,14 +464,16 @@
   }
 
   function montarGl(gl, canvas, geo, opcoes) {
-    var fator = 0;
-    function resolucao(f) {
-      fator = f;
+    var px = 1;
+    // O canvas no tamanho em que aparece: CSS × escala da tela (`encaixar`) × devicePixelRatio.
+    function escala(k) {
+      var f = Math.min(FATOR_MAX, Math.max(0.25, k * (window.devicePixelRatio || 1)));
+      px = 1 / f;
+      versao++;
       canvas.width = Math.round(QUADRO[2] * f);
       canvas.height = Math.round(QUADRO[3] * f);
       gl.viewport(0, 0, canvas.width, canvas.height);
     }
-    resolucao(Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
     canvas.style.left = QUADRO[0] + "px";
     canvas.style.top = QUADRO[1] + "px";
     canvas.style.width = QUADRO[2] + "px";
@@ -536,13 +539,9 @@
     var evCor = new Float32Array(6);
     var vez = 0;
     var troca = -1000;
-    var versao = 0; // muda com evento e espinhos: só então os uniforms deles são reenviados
+    var versao = 0; // muda com evento, espinhos e escala: só então esses uniforms são reenviados
     var t0 = performance.now();
     var vivo = true;
-    var ultimo = 0;
-    var contados = 0;
-    var lentos = 0;
-    var degrau = 0;
 
     function ligarAtributos(pr) {
       for (var a = 0; a < 5; a++) {
@@ -566,23 +565,8 @@
       return DOIS_PI * (f - Math.floor(f));
     }
 
-    // Conta os quadros lentos; a cada 120, decide se o canvas precisa de menos pixel.
-    function medir(agora) {
-      if (ultimo && degrau < FATORES_LEVES.length) {
-        contados++;
-        if (agora - ultimo > 20) lentos++;
-        if (contados === 120) {
-          if (lentos > 24) resolucao(Math.min(fator, FATORES_LEVES[degrau++]));
-          contados = 0;
-          lentos = 0;
-        }
-      }
-      ultimo = agora;
-    }
-
-    function quadro(agora) {
+    function quadro() {
       if (!vivo) return;
-      medir(agora);
       var t = tempo();
       var rot = giro(t);
       var atual = null;
@@ -603,6 +587,7 @@
             gl.uniform4fv(pr.u.uEv, ev);
             gl.uniform3fv(pr.u.uEvCor, evCor);
             gl.uniform1f(pr.u.uTroca, troca);
+            gl.uniform1f(pr.u.uPx, px);
           }
         }
         if (camadas[k].length > 2) gl.uniform1f(pr.u.uModo, camadas[k][2]);
@@ -623,9 +608,11 @@
     gl.clearColor(0, 0, 0, 0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    escala(1);
     window.requestAnimationFrame(quadro);
 
     return {
+      escala: escala,
       // Novo tamanho dos espinhos: parte de onde a transição anterior está agora.
       espinhos: function (novos) {
         var t = tempo();
@@ -1065,6 +1052,7 @@
     compsEspinhos = Anel.comprimentos(serie);
     if (anelGl) anelGl.espinhos(compsEspinhos);
     else escalarEspinhos();
+    atualizarPulsos(carga.por_minuto || 0);
   }
 
   function atualizarAssuntos(assuntos) {
@@ -1265,6 +1253,10 @@
     el.balaoTipo = no("b", "", l1);
     el.balaoL1 = no("span", "", l1);
     el.balaoL2 = no("span", "balao-l2", el.balaoCaixa);
+    // Entre um balão e outro, sem animação nenhuma rodando.
+    b.addEventListener("animationend", function () {
+      b.className = "balao";
+    });
     setInterval(mostrarBalao, BALAO_A_CADA_MS);
   }
 
@@ -1362,20 +1354,37 @@
     if (anelGl) anelGl.evento(cor, ang);
   }
 
+  // Um cartão por quadro: o resumo inteiro num quadro só travava a TV (estilo, camadas e pintura
+  // de 60 a 100 ms a cada 7 s). Resumo novo no meio troca a fila do que falta.
+  // [atualização, campo do resumo, valor sem o campo], na ordem em que se desenham.
+  var CARTOES = [
+    [atualizarContador, "interacoes_hoje", 0],
+    [atualizarCarga, "carga", { por_minuto: 0, por_segundo: [] }],
+    [atualizarAssuntos, "assuntos", []],
+    [atualizarModelos, "modelos", []],
+    [atualizarTelemetria, "telemetria", {}],
+    [atualizarSpaces, "spaces", []],
+    [atualizarTokens, "tokens", { por_minuto: 0, serie: [] }],
+    [atualizarFerramentas, "ferramentas", []],
+    [atualizarTempo, "tempo_resposta", { faixas: [] }],
+  ];
+  var filaDesenho = [];
+
+  function atualizarContador(n) {
+    texto(el.contador, milhar(n));
+    el.contador.className = "contador" + (String(n).length > 5 ? " longo" : "");
+  }
+
   function desenhar(r) {
     ultimoResumo = r;
-    texto(el.contador, milhar(r.interacoes_hoje || 0));
-    el.contador.className =
-      "contador" + (String(r.interacoes_hoje || 0).length > 5 ? " longo" : "");
-    atualizarCarga(r.carga || { por_minuto: 0, por_segundo: [] });
-    atualizarPulsos((r.carga && r.carga.por_minuto) || 0);
-    atualizarAssuntos(r.assuntos || []);
-    atualizarModelos(r.modelos || []);
-    atualizarTelemetria(r.telemetria || {});
-    atualizarSpaces(r.spaces || []);
-    atualizarTokens(r.tokens || { por_minuto: 0, serie: [] });
-    atualizarFerramentas(r.ferramentas || []);
-    atualizarTempo(r.tempo_resposta || { faixas: [] });
+    if (!filaDesenho.length) window.requestAnimationFrame(proximoCartao);
+    filaDesenho = CARTOES.slice();
+  }
+
+  function proximoCartao() {
+    var c = filaDesenho.shift();
+    c[0](ultimoResumo[c[1]] || c[2]);
+    if (filaDesenho.length) window.requestAnimationFrame(proximoCartao);
   }
 
   // ---------- ciclo ----------
@@ -1475,12 +1484,46 @@
     el.tela.style.transform = "scale(" + k + ")";
     el.tela.style.left = Math.round((window.innerWidth - 1920 * k) / 2) + "px";
     el.tela.style.top = Math.round((window.innerHeight - 1080 * k) / 2) + "px";
+    if (anelGl) anelGl.escala(k);
+  }
+
+  // `?diag`: fps (média de 1 s), pior quadro, canvas e tela, num canto. Sem `?diag` nada disso existe.
+  function ligarDiag() {
+    var d = no("div", "", document.body);
+    d.id = "diag";
+    var inicio = 0;
+    var ultimo = 0;
+    var quadros = 0;
+    var pior = 0;
+    function laco(agora) {
+      if (ultimo) {
+        quadros++;
+        pior = Math.max(pior, agora - ultimo);
+      } else inicio = agora;
+      ultimo = agora;
+      if (agora - inicio >= 1000) {
+        var gl = el.anelGl && el.anelGl.parentNode ? el.anelGl : null;
+        var tela = window.innerWidth + "×" + window.innerHeight;
+        d.textContent = [
+          Math.round((quadros * 1000) / (agora - inicio)) + " fps",
+          "pior " + Math.round(pior) + " ms",
+          "canvas " + (gl ? gl.width + "×" + gl.height : "SVG"),
+          tela + " @" + (window.devicePixelRatio || 1),
+        ].join(" · ");
+        inicio = agora;
+        quadros = 0;
+        pior = 0;
+      }
+      window.requestAnimationFrame(laco);
+    }
+    window.requestAnimationFrame(laco);
   }
 
   function iniciar() {
     montar(document.getElementById("raiz"), ehTv(navigator.userAgent, location.search));
     encaixar();
     window.addEventListener("resize", encaixar);
+    if (/[?&]diag\b/.test(location.search)) ligarDiag();
     window.addEventListener("hashchange", function () {
       falhas = 0;
       buscar();
