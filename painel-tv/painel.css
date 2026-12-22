@@ -1,0 +1,141 @@
+/* Painel da TV (#2722): tela fixa de 1920×1080 escalada pelo JS. Perfil "tv" sem desfoque e com poucos pulsos. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; color: #e8eaf2; font-family: Jost, "Segoe UI", Roboto, "LG Smart UI", Helvetica, Arial, sans-serif; }
+#raiz { position: relative; width: 100%; height: 100%; }
+.tela { position: absolute; width: 1920px; height: 1080px; transform-origin: 0 0; background: radial-gradient(ellipse at 28% 52%, #141a3a 0%, #090b16 55%, #06070c 100%); }
+
+/* marca, anel e contador */
+.marca { position: absolute; left: 74px; top: 64px; display: flex; align-items: center; }
+.marca img { height: 50px; }
+.marca img.ctc { height: 34px; opacity: 0.85; filter: brightness(0) invert(1); }
+.marca .traco { width: 1px; height: 70px; margin: 0 30px; background: rgba(255, 255, 255, 0.18); }
+.anel { position: absolute; left: 0; top: 0; }
+.fio { fill: none; stroke-width: 1.3; stroke-opacity: 0.38; }
+.espinho { stroke: #dfe4ff; stroke-opacity: 0.55; stroke-width: 1.4; transform-box: view-box; transition: transform 1.4s cubic-bezier(0.33, 0, 0.2, 1); }
+.miolo { fill: #0b0d18; stroke: rgba(255, 255, 255, 0.1); }
+/* Pulsos (#3490, #3512): os pedaços do fio acendem em sequência, de fora para o miolo. Só
+   `opacity` anima: `stroke-dashoffset` repintava o anel a cada quadro (CPU cheia na TV). */
+.pulso path { fill: none; stroke-width: 2.6; stroke-linecap: round; opacity: 0; }
+.pulso.vivo path { animation-name: sinapse; animation-timing-function: linear; animation-iteration-count: infinite; }
+@keyframes sinapse {
+  0% { opacity: 0; }
+  3% { opacity: 1; }
+  12% { opacity: 0; }
+  100% { opacity: 0; }
+}
+.centro { position: absolute; left: 425px; top: 490px; width: 240px; text-align: center; }
+.centro-rot { font-size: 22px; color: #c7cbe0; }
+.contador { font-size: 64px; font-weight: 600; letter-spacing: 1px; margin-top: 4px; }
+.contador.longo { font-size: 46px; }
+.estado { position: absolute; left: 74px; bottom: 34px; font-size: 16px; color: #6f7590; }
+.estado.falha { color: #f5b445; }
+
+/* cartões: duas colunas de 384px à direita. Três linhas de meios cartões (Carga | Assuntos,
+   Modelos | Telemetria, Spaces | Tokens) sobre Ferramentas | Tempo (#2724). */
+.cartoes { position: absolute; left: 1106px; top: 26px; width: 782px; height: 1028px; }
+.vidro { position: absolute; box-sizing: border-box; padding: 22px 22px 18px; background: linear-gradient(160deg, #262a3a, #10121a); border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 26px; overflow: hidden; }
+.titulo { margin: 0; font-size: 19px; font-weight: 500; }
+.titulo .sub { font-size: 14px; font-weight: 400; color: #a7adbb; }
+.canto { position: absolute; right: 22px; top: 22px; font-size: 16px; color: #c7cbe0; }
+.c-carga { left: 0; top: 0; width: 384px; height: 192px; }
+.c-assuntos { left: 398px; top: 0; width: 384px; height: 192px; }
+.c-modelos { left: 0; top: 208px; width: 384px; height: 192px; }
+.c-telemetria { left: 398px; top: 208px; width: 384px; height: 192px; }
+.c-spaces { left: 0; top: 416px; width: 384px; height: 196px; }
+.c-tokens { left: 398px; top: 416px; width: 384px; height: 196px; }
+.c-ferramentas { left: 0; top: 628px; width: 470px; height: 400px; }
+.c-tempo { left: 486px; top: 628px; width: 296px; height: 400px; background: linear-gradient(160deg, #24308f, #121a5c); }
+
+/* carga */
+.barras { position: absolute; left: 22px; right: 22px; bottom: 18px; height: 110px; display: flex; align-items: flex-end; }
+.barras i { flex: 1; margin-right: 2px; height: 100%; background: #5b6ee8; border-radius: 2px 2px 0 0; transform-origin: 50% 100%; transform: scaleY(0.04); transition: transform 1.2s cubic-bezier(0.33, 0, 0.2, 1); }
+.barras i.agora { background: #fff; }
+
+/* modelos e spaces */
+.medidor, .rosca { position: absolute; left: 22px; top: 46px; }
+.medidor .fundo { fill: none; stroke: rgba(255, 255, 255, 0.08); stroke-width: 10; }
+.medidor .valor { fill: none; stroke: #7a8cff; stroke-width: 10; }
+.medidor-pct { position: absolute; left: 22px; top: 92px; width: 140px; text-align: center; font-size: 34px; font-weight: 500; }
+.medidor-nome { position: absolute; left: 22px; top: 134px; width: 140px; text-align: center; font-size: 14px; color: #a7adbb; }
+.fatia { fill: none; stroke-width: 22; }
+.rosca-n { position: absolute; left: 22px; top: 100px; width: 140px; text-align: center; font-size: 26px; font-weight: 500; }
+.lista { list-style: none; margin: 0; padding: 0; }
+.lista li { display: flex; align-items: center; font-size: 16px; line-height: 30px; }
+.lista li .nome { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lista li b { font-weight: 500; margin-left: 10px; }
+.lista li.vazio { color: #6f7590; }
+.lista-modelos { position: absolute; left: 186px; right: 22px; top: 70px; }
+.lista-spaces { position: absolute; left: 186px; right: 22px; top: 50px; }
+.lista-spaces li { line-height: 28px; }
+.ponto { width: 8px; height: 8px; border-radius: 50%; margin-right: 10px; }
+
+/* telemetria */
+.grade { display: flex; flex-wrap: wrap; margin-top: 16px; }
+.cel { width: 50%; height: 62px; }
+.cel b { font-size: 32px; font-weight: 500; }
+.cel .un { font-size: 15px; color: #a7adbb; margin-left: 4px; }
+.cel small { display: block; font-size: 13px; color: #a7adbb; }
+
+/* fluxo de tokens */
+.legenda { position: absolute; left: 22px; top: 56px; font-size: 13px; color: #c7cbe0; }
+.legenda span { margin-right: 10px; }
+.legenda span:before { content: ""; display: inline-block; width: 12px; height: 2px; margin-right: 5px; vertical-align: middle; }
+.l-conversa:before, .lc { background: #7a8cff; stroke: #7a8cff; }
+.l-paginas:before, .lp { background: #c9ceff; stroke: #c9ceff; }
+.l-agentes:before, .la { background: #3ee6d1; stroke: #3ee6d1; }
+.c-tokens .canto { top: 54px; }
+.linhas { position: absolute; left: 22px; bottom: 18px; }
+.linhas polyline { fill: none; stroke-width: 2.2; background: none; }
+
+/* assuntos de hoje: uma barra por assunto, do maior ao menor */
+.lista-assuntos { margin-top: 10px; }
+.lista-assuntos li { font-size: 13px; line-height: 20px; }
+.lista-assuntos li .nome { flex: 0 0 176px; color: #d3d7e0; }
+.lista-assuntos li b { flex: 0 0 52px; text-align: right; }
+.trilho-assunto { flex: 1; height: 8px; margin-left: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.trilho-assunto i { display: block; height: 8px; border-radius: 4px; transform-origin: 0 50%; transform: scaleX(0); transition: transform 1.2s cubic-bezier(0.33, 0, 0.2, 1); }
+
+/* ferramentas por conector (Ontem x Hoje): ontem ○, hoje ● */
+.lista-ferr { margin-top: 14px; }
+.lista-ferr li { line-height: 35px; font-size: 15px; }
+.lista-ferr li .nome { flex: 0 0 170px; }
+.lista-ferr li b { flex: 0 0 56px; text-align: right; }
+.trilho { position: relative; flex: 1; height: 2px; margin: 0 14px; background: rgba(255, 255, 255, 0.12); }
+.trilho i { position: absolute; top: -6px; width: 10px; height: 10px; margin-left: -6px; border-radius: 50%; box-sizing: border-box; }
+.trilho i.ontem { border: 1.5px solid #a7adbb; }
+.trilho i.hoje { background: #7a8cff; }
+
+/* tempo de resposta */
+.grande { font-size: 58px; font-weight: 500; margin-top: 12px; }
+.c-tempo .canto { position: static; margin-top: 4px; font-size: 15px; }
+.faixas { position: absolute; left: 22px; right: 22px; bottom: 18px; height: 170px; display: flex; align-items: flex-end; }
+.faixa { flex: 1; height: 100%; margin-right: 8px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.faixa i { width: 100%; background: rgba(255, 255, 255, 0.55); border-radius: 3px 3px 0 0; }
+.faixa small { margin-top: 6px; font-size: 12px; color: #c7cbe0; }
+
+/* chave ausente, errada ou revogada */
+.aviso { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.aviso h1 { font-size: 34px; font-weight: 500; margin: 0 0 10px; }
+.aviso p { font-size: 18px; color: #a7adbb; margin: 0; }
+.aviso-fixo { display: flex; }
+
+/* Só no perfil completo (PC): vidro desfocado e barras com transição. */
+@keyframes giro { to { transform: rotate(360deg); } }
+/* Giro do anel em sentido horário (#3490): suave, 60 s por volta (dá para perceber sem chamar
+   atenção), nos dois perfis. */
+.giro { transform-origin: 545px 560px; animation: giro 60s linear infinite; will-change: transform; }
+.completo .vidro { background: linear-gradient(160deg, rgba(60, 66, 84, 0.5), rgba(16, 18, 26, 0.6)); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4); }
+.completo .c-tempo { background: linear-gradient(160deg, #24308f, #121a5c); }
+.completo .faixa i { transition: height 0.6s ease; }
+
+/* Balões (#3490): entram piscando, ficam ~3 s e somem, como na maquete; leves nos dois perfis. */
+.balao { position: absolute; left: 0; top: 0; width: 1060px; height: 1080px; pointer-events: none; opacity: 0; }
+.balao.vez-a { animation: balaoA 4.2s ease-out forwards; }
+.balao.vez-b { animation: balaoB 4.2s ease-out forwards; }
+@keyframes balaoA { 0% { opacity: 0; } 6% { opacity: 1; } 10% { opacity: 0.3; } 14% { opacity: 1; } 78% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes balaoB { 0% { opacity: 0; } 6% { opacity: 1; } 10% { opacity: 0.3; } 14% { opacity: 1; } 78% { opacity: 1; } 100% { opacity: 0; } }
+.balao-linha { position: absolute; height: 1.5px; opacity: 0.85; transform-origin: 0 50%; }
+.balao-mira { position: absolute; width: 22px; height: 22px; margin: -13px 0 0 -13px; border: 2px solid; border-radius: 50%; box-shadow: 0 0 12px rgba(255, 255, 255, 0.25); }
+.balao-mira::after { content: ""; position: absolute; left: 7px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: #fff; }
+.balao-caixa { position: absolute; width: 330px; height: 56px; box-sizing: border-box; padding: 8px 12px; border: 1.5px solid; background: rgba(11, 12, 20, 0.86); display: flex; flex-direction: column; justify-content: center; overflow: hidden; font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; }
+.balao-l1 { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.balao-l2 { font-size: 13px; color: #c7cdff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
