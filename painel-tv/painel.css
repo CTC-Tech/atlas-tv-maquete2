@@ -1,4 +1,5 @@
-/* Painel da TV (#2722): tela fixa de 1920×1080 escalada pelo JS. Perfil "tv" sem desfoque e com poucos pulsos. */
+/* Painel da TV (#2722): tela fixa de 1920×1080 escalada pelo JS. Perfil "tv" sem desfoque e com poucos pulsos.
+   O anel é um canvas WebGL (AnelTv no painel.js, #3560); sem WebGL, o SVG parado com fios e espinhos. */
 html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; color: #e8eaf2; font-family: Jost, "Segoe UI", Roboto, "LG Smart UI", Helvetica, Arial, sans-serif; }
 #raiz { position: relative; width: 100%; height: 100%; }
 .tela { position: absolute; width: 1920px; height: 1080px; transform-origin: 0 0; background: radial-gradient(ellipse at 28% 52%, #141a3a 0%, #090b16 55%, #06070c 100%); }
@@ -9,19 +10,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; col
 .marca img.ctc { height: 34px; opacity: 0.85; filter: brightness(0) invert(1); }
 .marca .traco { width: 1px; height: 70px; margin: 0 30px; background: rgba(255, 255, 255, 0.18); }
 .anel { position: absolute; left: 0; top: 0; }
-.fio { fill: none; stroke-width: 1.3; stroke-opacity: 0.38; }
-.espinho { stroke: #dfe4ff; stroke-opacity: 0.55; stroke-width: 1.4; transform-box: view-box; transition: transform 1.4s cubic-bezier(0.33, 0, 0.2, 1); }
-.miolo { fill: #0b0d18; stroke: rgba(255, 255, 255, 0.1); }
-/* Pulsos (#3490, #3512): os pedaços do fio acendem em sequência, de fora para o miolo. Só
-   `opacity` anima: `stroke-dashoffset` repintava o anel a cada quadro (CPU cheia na TV). */
-.pulso path { fill: none; stroke-width: 2.6; stroke-linecap: round; opacity: 0; }
-.pulso.vivo path { animation-name: sinapse; animation-timing-function: linear; animation-iteration-count: infinite; }
-@keyframes sinapse {
-  0% { opacity: 0; }
-  3% { opacity: 1; }
-  12% { opacity: 0; }
-  100% { opacity: 0; }
-}
+.anel-gl { position: absolute; } /* posição e tamanho vêm do AnelTv (painel.js) */
+.fio { fill: none; stroke-width: 1; stroke-opacity: 0.36; }
+.espinho { stroke: #dfe4ff; stroke-opacity: 0.6; stroke-width: 1; transform-box: view-box; transition: transform 1.4s cubic-bezier(0.33, 0, 0.2, 1); }
+.miolo { fill: #0b0c14; stroke: rgba(255, 255, 255, 0.12); }
 .centro { position: absolute; left: 425px; top: 490px; width: 240px; text-align: center; }
 .centro-rot { font-size: 22px; color: #c7cbe0; }
 .contador { font-size: 64px; font-weight: 600; letter-spacing: 1px; margin-top: 4px; }
@@ -119,10 +111,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; col
 .aviso-fixo { display: flex; }
 
 /* Só no perfil completo (PC): vidro desfocado e barras com transição. */
-@keyframes giro { to { transform: rotate(360deg); } }
-/* Giro do anel em sentido horário (#3490): suave, 60 s por volta (dá para perceber sem chamar
-   atenção), nos dois perfis. */
-.giro { transform-origin: 545px 560px; animation: giro 60s linear infinite; will-change: transform; }
 .completo .vidro { background: linear-gradient(160deg, rgba(60, 66, 84, 0.5), rgba(16, 18, 26, 0.6)); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4); }
 .completo .c-tempo { background: linear-gradient(160deg, #24308f, #121a5c); }
 .completo .faixa i { transition: height 0.6s ease; }

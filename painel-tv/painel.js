@@ -1,9 +1,714 @@
 /*
+ * Anel do painel da TV em WebGL (#3560; desenho na spec do painel, seção 6). Fica no mesmo arquivo
+ * do painel (abaixo) para a página continuar com um JS só; expõe `window.AnelTv`. Fios, espinhos com a
+ * bolinha na ponta, brilho e pulsos são desenhados pela placa: a geometria vai para a placa UMA
+ * vez, e a cada quadro o JS só troca uniforms (tempo, giro e os eventos). A posição do pulso sai
+ * do shader por tempo e fase, então a luz anda contínua (o #3512 picava o fio em 10 degraus).
+ * Geometria e efeitos da maquete (`CTC-Tech/atlas-tv-maquete`): 150 fios, 240 espinhos, evento
+ * que acende ±6 fios na cor do tipo e faz os espinhos daquele ângulo crescerem e piscarem.
+ * Sem WebGL, `criar` devolve null e o painel fica com o anel SVG parado. ES5, sem dependência.
+ */
+(function () {
+  "use strict";
+
+  var DOIS_PI = Math.PI * 2;
+  var N_FIOS = 150;
+  var N_ESPINHOS = 240;
+  var AMOSTRAS = 32; // trechos de cada fio na malha
+  var VERT_FIO = 2 * (AMOSTRAS + 1);
+  var VIZINHOS = 6;
+  var EVENTO_S = 2.6;
+  var TROCA_S = 1.4; // transição do tamanho dos espinhos a cada resumo
+  var VOLTA_S = 60; // giro do anel (#3490)
+  var ESPINHO_MIN = 10;
+  var ESPINHO_MAX = 72;
+  // Retângulo do canvas na tela de 1920×1080 (esquerda, topo, largura, altura): só a área do anel
+  // com os espinhos crescidos (1,9×). Menos pixel por quadro do que o quadrado de 1080.
+  var QUADRO = [85, 115, 920, 890];
+  // Placa lenta (medido no Chromium 87 com WebGL em software: 56 fps na resolução cheia, 59,5 a
+  // 0,75): a cada 120 quadros, se mais de 1 em 5 passou de 20 ms, o canvas desce um degrau.
+  var FATORES_LEVES = [0.75, 0.5];
+  var CORES_FIO = [
+    "#7a8cff",
+    "#3ee6d1",
+    "#9b8cff",
+    "#5aa9ff",
+    "#4d63f0",
+    "#f5b445",
+    "#ff7ab6",
+    "#5ee3a1",
+  ];
+  var COR_DO_TRECHO = [0, 0, 1, 2, 3, 3, 4, 5, 5, 3, 6, 6, 7, 5];
+  var CORES_TIPO = {
+    MENSAGEM: "#7a8cff",
+    ARTEFATO: "#3ee6d1",
+    APRESENTAÇÃO: "#f5b445",
+    BRAIN: "#ff7ab6",
+    FERRAMENTA: "#5ee3a1",
+    INTEGRAÇÃO: "#ff9f5a",
+  };
+  // Pisca do espinho aceso (piscaA da maquete): pares (fração dos 2,6 s, intensidade).
+  var PISCA = [0, 0, 0.04, 1, 0.08, 0.15, 0.12, 1, 0.16, 0.35, 0.2, 1, 0.7, 1, 1, 0];
+
+  // ---------- lógica pura (testada em painel-tv.test.ts; os shaders fazem a mesma conta) ----------
+  function sorteio(semente) {
+    var s = semente;
+    return function () {
+      s = (s * 16807) % 2147483647;
+      return s / 2147483647;
+    };
+  }
+
+  // Mesma sequência da maquete (semente 7): os fios saem iguais aos dela. Coordenadas relativas ao
+  // centro do anel; `ang` é o ângulo da ponta de fora do fio, no referencial que gira.
+  function geometria() {
+    var rnd = sorteio(7);
+    var fios = [];
+    var espinhos = [];
+    var i;
+    for (i = 0; i < N_FIOS; i++) {
+      var t = i / N_FIOS + rnd() * 0.004;
+      var a = t * DOIS_PI;
+      var a2 = a + 1.15 + rnd() * 0.35;
+      var r1x = 300 + rnd() * 18;
+      var r1y = 285 + rnd() * 18;
+      var p = [r1x * Math.cos(a), r1y * Math.sin(a)];
+      p.push(345 * Math.cos(a + 0.55), 320 * Math.sin(a + 0.55));
+      p.push(215 * Math.cos(a2 - 0.35), 230 * Math.sin(a2 - 0.35));
+      p.push(120 * Math.cos(a2), 134 * Math.sin(a2));
+      fios.push({
+        p: p,
+        ang: Math.atan2(p[1], p[0]),
+        cor: CORES_FIO[COR_DO_TRECHO[Math.floor(t * 14) % 14]],
+      });
+    }
+    // Duração e fase de cada pulso: "rota" (fio aceso por evento) e o de ambiente (pela carga).
+    for (i = 0; i < N_FIOS; i++) {
+      fios[i].rota = [0.45 + rnd() * 0.35, -rnd() * 0.8];
+      fios[i].ambiente = [2.2 + rnd() * 1.8, -rnd() * 4];
+    }
+    // Espinhos: a carga dos últimos 60 s (4 por segundo), do topo em sentido horário.
+    for (var j = 0; j < N_ESPINHOS; j++) {
+      var ang = (j / N_ESPINHOS) * DOIS_PI - Math.PI / 2 + rnd() * 0.01;
+      espinhos.push({ ang: ang, x: 318 * Math.cos(ang), y: 302 * Math.sin(ang) });
+    }
+    return { fios: fios, espinhos: espinhos };
+  }
+
+  function distanciaCircular(a, b, volta) {
+    var d = Math.abs(a - b) % volta;
+    return Math.min(d, volta - d);
+  }
+
+  function vizinhos(centro, total, raio) {
+    var r = [];
+    for (var d = -raio; d <= raio; d++) r.push((((centro + d) % total) + total) % total);
+    return r;
+  }
+
+  // O fio cuja ponta de fora está mais perto do ângulo da tela, com o anel girado de `rot`.
+  function fioNoAngulo(fios, angTela, rot) {
+    var melhor = 0;
+    var menor = 9;
+    for (var i = 0; i < fios.length; i++) {
+      var d = distanciaCircular(fios[i].ang + rot, angTela, DOIS_PI);
+      if (d < menor) {
+        menor = d;
+        melhor = i;
+      }
+    }
+    return melhor;
+  }
+
+  function suaveEntre(a, b, x) {
+    var t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  }
+
+  // Início do traço do pulso (fração do comprimento do fio): sai de antes da ponta de fora e
+  // termina depois do miolo, acelerando e freando (≈ cubic-bezier(.45,0,.55,1) da maquete).
+  function cabecaDoPulso(tempo, dur, atraso, comp) {
+    var f = (tempo - atraso) / dur;
+    return -comp + (1 + comp) * suaveEntre(0, 1, f - Math.floor(f));
+  }
+
+  // Quanto o evento vale `dt` segundos depois de nascer: sobe e desce em `transicao` segundos.
+  function envelope(dt, transicao) {
+    return suaveEntre(0, transicao, dt) * (1 - suaveEntre(EVENTO_S, EVENTO_S + transicao, dt));
+  }
+
+  function pisca(u) {
+    if (u <= 0 || u >= 1) return 0;
+    for (var k = 2; k < PISCA.length; k += 2) {
+      var x0 = PISCA[k - 2];
+      var x1 = PISCA[k];
+      if (u <= x1) return PISCA[k - 1] + ((PISCA[k + 1] - PISCA[k - 1]) * (u - x0)) / (x1 - x0);
+    }
+    return 0;
+  }
+
+  // Espinho a `d` radianos do evento: perto cresce até 1,9× e acende; em volta encolhe e apaga.
+  function espinhoNoEvento(d) {
+    if (d < 0.24) return { escala: 1.9 - (d / 0.24) * 0.5, aceso: true, opacidade: 1 };
+    if (d < 0.6) return { escala: 0.45 + ((d - 0.24) / 0.36) * 0.55, aceso: false, opacidade: 0.4 };
+    return { escala: 1, aceso: false, opacidade: 0.6 };
+  }
+
+  function comprimentos(serie) {
+    var s = serie || [];
+    var max = 1;
+    for (var i = 0; i < s.length; i++) if (s[i] > max) max = s[i];
+    var r = [];
+    for (var j = 0; j < N_ESPINHOS; j++) {
+      var v = s[s.length - 60 + Math.floor(j / 4)] || 0;
+      r.push(ESPINHO_MIN + (v / max) * (ESPINHO_MAX - ESPINHO_MIN));
+    }
+    return r;
+  }
+
+  // Os `n` fios com pulso de ambiente, espalhados pelo anel com passo fixo.
+  function fiosComPulso(n, total) {
+    var r = [];
+    for (var i = 0; i < n; i++) r.push(Math.floor((i * total) / n));
+    return r;
+  }
+
+  function corDoTipo(tipo) {
+    return CORES_TIPO[tipo] || CORES_TIPO.MENSAGEM;
+  }
+
+  function rgb(hex) {
+    var n = parseInt(String(hex).slice(1), 16);
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  }
+
+  // O jsdom e navegadores sem WebGL não têm o construtor: nem se tenta o getContext.
+  function podeTentarWebgl(win) {
+    return !!(win && win.WebGLRenderingContext);
+  }
+
+  // ---------- shaders ----------
+  var VS_COMUM = [
+    "precision highp float;",
+    "uniform vec2 uCentro;",
+    "uniform float uTempo;",
+    "uniform float uRot;",
+    "uniform vec4 uEv[2];", // (fio do centro, início em s, ângulo da ponta do fio, -)
+    "uniform vec3 uEvCor[2];",
+    "vec4 tela(vec2 p) {",
+    "  return vec4((p.x - " + QUADRO[0] + ".0) / " + QUADRO[2] / 2 + ".0 - 1.0,",
+    "    1.0 - (p.y - " + QUADRO[1] + ".0) / " + QUADRO[3] / 2 + ".0, 0.0, 1.0);",
+    "}",
+    "float envelope(float dt, float tr) {",
+    "  return smoothstep(0.0, tr, dt) * (1.0 - smoothstep(2.6, 2.6 + tr, dt));",
+    "}",
+    "",
+  ].join("\n");
+  var FS_COMUM =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
+
+  // Fios (uModo 0) e pulsos (uModo 1) usam a mesma malha. O pulso só existe no fio aceso por
+  // evento ("rota") ou ligado pela carga (ambiente); nos outros o vértice sai da tela.
+  var VS_FIO = [
+    "attribute vec4 aGeo;", // centro da linha (x, y) e normal (nx, ny)
+    "attribute vec3 aFio;", // lado (-1/1), fração do comprimento, índice do fio
+    "attribute vec3 aCor;",
+    "attribute vec4 aTempo;", // duração e fase do pulso rota e do de ambiente
+    "attribute float aLigado;",
+    "uniform float uModo;",
+    "varying vec4 vCor;",
+    "varying vec3 vTraco;", // distância ao centro da linha (px), meia largura, fração
+    "varying vec2 vCabeca;", // início e tamanho do traço do pulso (0 = linha inteira)
+    "float suave(float x) { return x * x * (3.0 - 2.0 * x); }",
+    "void main() {",
+    "  float aceso = 0.0;",
+    "  vec3 corEv = aCor;",
+    "  for (int k = 0; k < 2; k++) {",
+    "    float d = abs(mod(aFio.z - uEv[k].x + " +
+      N_FIOS / 2 +
+      ".0, " +
+      N_FIOS +
+      ".0) - " +
+      N_FIOS / 2 +
+      ".0);",
+    "    float e = d < " + VIZINHOS + ".5 ? envelope(uTempo - uEv[k].y, 0.35) : 0.0;",
+    "    if (e > aceso) { aceso = e; corEv = uEvCor[k]; }",
+    "  }",
+    "  float largura = mix(1.0, 1.4, aceso);",
+    "  vec4 cor = vec4(mix(aCor, corEv, aceso), mix(0.36, 0.8, aceso));",
+    "  vec2 cabeca = vec2(0.0);",
+    "  if (uModo > 0.5) {",
+    "    largura = 2.6;",
+    "    if (aceso > 0.001) {",
+    "      cabeca = vec2(-0.14 + 1.14 * suave(fract((uTempo - aTempo.y) / aTempo.x)), 0.14);",
+    "      cor = vec4(corEv, aceso);",
+    "    } else if (aLigado > 0.5) {",
+    "      cabeca = vec2(-0.08 + 1.08 * suave(fract((uTempo - aTempo.w) / aTempo.z)), 0.08);",
+    "      cor = vec4(aCor, 0.9);",
+    "    } else {",
+    "      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+    "      vCor = vec4(0.0); vTraco = vec3(0.0); vCabeca = vec2(0.0);",
+    "      return;",
+    "    }",
+    "  }",
+    "  float borda = largura * 0.5 + 1.0;",
+    "  vec2 p = aGeo.xy + aGeo.zw * (aFio.x * borda);",
+    "  float c = cos(uRot); float s = sin(uRot);",
+    "  gl_Position = tela(uCentro + vec2(p.x * c - p.y * s, p.x * s + p.y * c));",
+    "  vCor = cor;",
+    "  vTraco = vec3(aFio.x * borda, largura * 0.5, aFio.y);",
+    "  vCabeca = cabeca;",
+    "}",
+  ].join("\n");
+
+  var FS_FIO = [
+    "varying vec4 vCor;",
+    "varying vec3 vTraco;",
+    "varying vec2 vCabeca;",
+    "void main() {",
+    "  float a = clamp(vTraco.y + 0.5 - abs(vTraco.x), 0.0, 1.0);",
+    "  if (vCabeca.y > 0.0) {",
+    "    float fim = vCabeca.x + vCabeca.y;",
+    "    a *= smoothstep(vCabeca.x, vCabeca.x + 0.008, vTraco.z);",
+    "    a *= 1.0 - smoothstep(fim - 0.008, fim, vTraco.z);",
+    "  }",
+    "  a *= vCor.a;",
+    "  gl_FragColor = vec4(vCor.rgb * a, a);",
+    "}",
+  ].join("\n");
+
+  // Espinhos não giram (são a carga em volta do relógio); o evento acompanha o fio que gira.
+  var VS_ESPINHO = [
+    "attribute vec4 aBase;", // pé do espinho (x, y) e direção (dx, dy)
+    "attribute vec4 aInfo;", // linha: (lado, ao longo, 0, ângulo); bolinha: (x, y, 1, ângulo)
+    "attribute vec2 aComp;", // comprimento antes e depois do último resumo
+    "uniform float uTroca;",
+    "varying vec4 vCor;",
+    "varying vec3 vForma;", // posição local (px) e raio ou meia largura
+    "float pisca(float u) {",
+    "  if (u <= 0.0 || u >= 1.0) return 0.0;",
+    "  if (u < 0.04) return u / 0.04;",
+    "  if (u < 0.08) return mix(1.0, 0.15, (u - 0.04) / 0.04);",
+    "  if (u < 0.12) return mix(0.15, 1.0, (u - 0.08) / 0.04);",
+    "  if (u < 0.16) return mix(1.0, 0.35, (u - 0.12) / 0.04);",
+    "  if (u < 0.2) return mix(0.35, 1.0, (u - 0.16) / 0.04);",
+    "  if (u < 0.7) return 1.0;",
+    "  return (1.0 - u) / 0.3;",
+    "}",
+    "void main() {",
+    "  float t = clamp((uTempo - uTroca) / " + TROCA_S.toFixed(1) + ", 0.0, 1.0);",
+    "  float comp = mix(aComp.x, aComp.y, 1.0 - pow(1.0 - t, 3.0));",
+    "  float escala = 1.0; float op = 0.6; float brilho = 0.0; float largura = 1.0;",
+    "  vec3 corEv = vec3(1.0);",
+    "  for (int k = 0; k < 2; k++) {",
+    "    float dt = uTempo - uEv[k].y;",
+    "    float g = envelope(dt, 0.6);",
+    "    float d = abs(mod(aInfo.w - uEv[k].z - uRot + 3.14159265, 6.2831853) - 3.14159265);",
+    "    if (g > 0.0 && d < 0.24) {",
+    "      escala = mix(1.0, 1.9 - d / 0.24 * 0.5, g);",
+    "      brilho = pisca(dt / 2.6); largura = mix(1.0, 2.0, g); corEv = uEvCor[k];",
+    "    } else if (g > 0.0 && d < 0.6) {",
+    "      escala = mix(1.0, 0.45 + (d - 0.24) / 0.36 * 0.55, g); op = mix(0.6, 0.4, g);",
+    "    }",
+    "  }",
+    "  vec2 dir = aBase.zw;",
+    "  float len = comp * escala;",
+    "  vec2 p;",
+    "  if (aInfo.z < 0.5) {",
+    "    float borda = largura * 0.5 + 1.0;",
+    "    p = aBase.xy + dir * (len * aInfo.y) + vec2(-dir.y, dir.x) * (aInfo.x * borda);",
+    "    vForma = vec3(aInfo.x * borda, 0.0, largura * 0.5);",
+    "  } else {",
+    "    float r = 1.8 * escala;",
+    "    p = aBase.xy + dir * len + aInfo.xy * (r + 1.0);",
+    "    vForma = vec3(aInfo.xy * (r + 1.0), r);",
+    "  }",
+    "  gl_Position = tela(uCentro + p);",
+    "  vCor = vec4(mix(vec3(0.875, 0.894, 1.0), corEv, brilho), mix(op, 1.0, brilho));",
+    "}",
+  ].join("\n");
+
+  var FS_ESPINHO = [
+    "varying vec4 vCor;",
+    "varying vec3 vForma;",
+    "void main() {",
+    "  float a = clamp(vForma.z + 0.5 - length(vForma.xy), 0.0, 1.0) * vCor.a;",
+    "  gl_FragColor = vec4(vCor.rgb * a, a);",
+    "}",
+  ].join("\n");
+
+  // Brilho: a elipse 330×315 da maquete (traço de 26, opacidade 0,28, desfoque 18) como faixa de
+  // 120 px com queda gaussiana; a cor segue o degradê diagonal dela.
+  var VS_BRILHO = [
+    "attribute vec3 aAnel;", // cos, sen e lado da faixa (-1 dentro, 1 fora)
+    "varying float vD;",
+    "varying float vT;",
+    "void main() {",
+    "  float d = aAnel.z * 60.0;",
+    "  vec2 p = vec2(aAnel.x * (330.0 + d), aAnel.y * (315.0 + d));",
+    "  vD = d;",
+    "  vT = ((p.x + 330.0) / 660.0 + (p.y + 315.0) / 630.0) * 0.5;",
+    "  gl_Position = tela(uCentro + p);",
+    "}",
+  ].join("\n");
+
+  var FS_BRILHO = [
+    "varying float vD;",
+    "varying float vT;",
+    "void main() {",
+    "  float t = clamp(vT, 0.0, 1.0);",
+    "  vec3 c = mix(vec3(0.302, 0.388, 0.941), vec3(0.478, 0.549, 1.0), t / 0.45);",
+    "  if (t > 0.75) c = mix(vec3(0.957, 0.957, 0.945), vec3(0.153, 0.259, 0.91), (t - 0.75) / 0.25);",
+    "  else if (t > 0.45) c = mix(vec3(0.478, 0.549, 1.0), vec3(0.957, 0.957, 0.945), (t - 0.45) / 0.3);",
+    "  float a = 0.15 * exp(-vD * vD / 760.0);",
+    "  gl_FragColor = vec4(c * a, a);",
+    "}",
+  ].join("\n");
+
+  // ---------- malhas (montadas uma vez) ----------
+  function malhaDosFios(fios) {
+    var v = [];
+    var ind = [];
+    for (var i = 0; i < fios.length; i++) {
+      var q = fios[i].p;
+      var cor = rgb(fios[i].cor);
+      var pts = [];
+      var total = 0;
+      for (var k = 0; k <= AMOSTRAS; k++) {
+        var u = k / AMOSTRAS;
+        var w = 1 - u;
+        var b = [w * w * w, 3 * w * w * u, 3 * w * u * u, u * u * u];
+        var x = b[0] * q[0] + b[1] * q[2] + b[2] * q[4] + b[3] * q[6];
+        var y = b[0] * q[1] + b[1] * q[3] + b[2] * q[5] + b[3] * q[7];
+        var dx = 3 * w * w * (q[2] - q[0]) + 6 * w * u * (q[4] - q[2]) + 3 * u * u * (q[6] - q[4]);
+        var dy = 3 * w * w * (q[3] - q[1]) + 6 * w * u * (q[5] - q[3]) + 3 * u * u * (q[7] - q[5]);
+        var n = Math.sqrt(dx * dx + dy * dy) || 1;
+        if (k) total += Math.sqrt(Math.pow(x - pts[k - 1][0], 2) + Math.pow(y - pts[k - 1][1], 2));
+        pts.push([x, y, -dy / n, dx / n, total]);
+      }
+      var base = i * VERT_FIO;
+      for (var m = 0; m <= AMOSTRAS; m++) {
+        for (var lado = -1; lado <= 1; lado += 2) {
+          var pt = pts[m];
+          v.push(pt[0], pt[1], pt[2], pt[3], lado, pt[4] / total, i, cor[0], cor[1], cor[2]);
+          v.push(fios[i].rota[0], fios[i].rota[1], fios[i].ambiente[0], fios[i].ambiente[1]);
+        }
+        if (m < AMOSTRAS) {
+          var a0 = base + 2 * m;
+          ind.push(a0, a0 + 1, a0 + 2, a0 + 1, a0 + 3, a0 + 2);
+        }
+      }
+    }
+    return { v: new Float32Array(v), ind: new Uint16Array(ind) };
+  }
+
+  function malhaDosEspinhos(espinhos) {
+    var v = [];
+    var ind = [];
+    var cantos = [-1, 0, 1, 0, -1, 1, 1, 1, -1, -1, 1, -1, -1, 1, 1, 1];
+    for (var j = 0; j < espinhos.length; j++) {
+      var e = espinhos[j];
+      for (var c = 0; c < 8; c++) {
+        v.push(e.x, e.y, Math.cos(e.ang), Math.sin(e.ang));
+        v.push(cantos[2 * c], cantos[2 * c + 1], c < 4 ? 0 : 1, e.ang);
+      }
+      for (var f = 0; f < 2; f++) {
+        var a0 = j * 8 + f * 4;
+        ind.push(a0, a0 + 1, a0 + 2, a0 + 1, a0 + 3, a0 + 2);
+      }
+    }
+    return { v: new Float32Array(v), ind: new Uint16Array(ind) };
+  }
+
+  function malhaDoBrilho() {
+    var v = [];
+    var ind = [];
+    var N = 96;
+    for (var k = 0; k <= N; k++) {
+      var a = (k / N) * DOIS_PI;
+      v.push(Math.cos(a), Math.sin(a), -1, Math.cos(a), Math.sin(a), 1);
+      if (k < N) ind.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
+    }
+    return { v: new Float32Array(v), ind: new Uint16Array(ind) };
+  }
+
+  // ---------- WebGL ----------
+  function compilar(gl, tipo, fonte) {
+    var s = gl.createShader(tipo);
+    gl.shaderSource(s, fonte);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error("shader");
+    return s;
+  }
+
+  // `atributos`: [nome, tamanho, buffer, passo em bytes, início em bytes], na ordem dos índices.
+  function programa(gl, vs, fs, atributos) {
+    var p = gl.createProgram();
+    gl.attachShader(p, compilar(gl, gl.VERTEX_SHADER, VS_COMUM + vs));
+    gl.attachShader(p, compilar(gl, gl.FRAGMENT_SHADER, FS_COMUM + fs));
+    for (var i = 0; i < atributos.length; i++) gl.bindAttribLocation(p, i, atributos[i][0]);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error("link");
+    var u = {};
+    var nomes = ["uCentro", "uTempo", "uRot", "uEv", "uEvCor", "uModo", "uTroca"];
+    for (var k = 0; k < nomes.length; k++) u[nomes[k]] = gl.getUniformLocation(p, nomes[k]);
+    return { p: p, atributos: atributos, u: u };
+  }
+
+  function buffer(gl, tipo, dados, uso) {
+    var b = gl.createBuffer();
+    gl.bindBuffer(tipo, b);
+    gl.bufferData(tipo, dados, uso || gl.STATIC_DRAW);
+    return b;
+  }
+
+  function montarGl(gl, canvas, geo, opcoes) {
+    var fator = 0;
+    function resolucao(f) {
+      fator = f;
+      canvas.width = Math.round(QUADRO[2] * f);
+      canvas.height = Math.round(QUADRO[3] * f);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+    resolucao(Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
+    canvas.style.left = QUADRO[0] + "px";
+    canvas.style.top = QUADRO[1] + "px";
+    canvas.style.width = QUADRO[2] + "px";
+    canvas.style.height = QUADRO[3] + "px";
+    var mf = malhaDosFios(geo.fios);
+    var me = malhaDosEspinhos(geo.espinhos);
+    var mb = malhaDoBrilho();
+    var ARRAY = gl.ARRAY_BUFFER;
+    var ELEM = gl.ELEMENT_ARRAY_BUFFER;
+    var bFio = buffer(gl, ARRAY, mf.v);
+    var ligados = new Float32Array(geo.fios.length * VERT_FIO);
+    var bLigado = buffer(gl, ARRAY, ligados, gl.DYNAMIC_DRAW);
+    var bEsp = buffer(gl, ARRAY, me.v);
+    var comps = new Float32Array(geo.espinhos.length * 16);
+    var antes = [];
+    var depois = [];
+    for (var j = 0; j < geo.espinhos.length; j++) {
+      antes.push(ESPINHO_MIN);
+      depois.push(ESPINHO_MIN);
+    }
+    for (var c = 0; c < comps.length; c++) comps[c] = ESPINHO_MIN;
+    var bComp = buffer(gl, ARRAY, comps, gl.DYNAMIC_DRAW);
+    var bBrilho = buffer(gl, ARRAY, mb.v);
+    var pBrilho = programa(gl, VS_BRILHO, FS_BRILHO, [["aAnel", 3, bBrilho, 12, 0]]);
+    var pEsp = programa(gl, VS_ESPINHO, FS_ESPINHO, [
+      ["aBase", 4, bEsp, 32, 0],
+      ["aInfo", 4, bEsp, 32, 16],
+      ["aComp", 2, bComp, 8, 0],
+    ]);
+    var pFio = programa(gl, VS_FIO, FS_FIO, [
+      ["aGeo", 4, bFio, 56, 0],
+      ["aFio", 3, bFio, 56, 16],
+      ["aCor", 3, bFio, 56, 28],
+      ["aTempo", 4, bFio, 56, 40],
+      ["aLigado", 1, bLigado, 4, 0],
+    ]);
+    // Uma chamada de desenho por camada; fios e pulsos usam o mesmo programa e a mesma malha.
+    var camadas = [
+      [pBrilho, mb],
+      [pEsp, me],
+      [pFio, mf, 0],
+      [pFio, mf, 1],
+    ];
+    // Com OES_vertex_array_object (o Chromium 87 tem), os atributos de cada programa ficam
+    // gravados num VAO; sem ele, são religados a cada troca de programa.
+    var vaos = gl.getExtension("OES_vertex_array_object");
+    var programas = [pBrilho, pEsp, pFio];
+    for (var q = 0; q < programas.length; q++) {
+      var pr = programas[q];
+      gl.useProgram(pr.p);
+      gl.uniform2f(pr.u.uCentro, opcoes.centro[0], opcoes.centro[1]);
+      pr.versao = -1;
+      if (vaos) {
+        pr.vao = vaos.createVertexArrayOES();
+        vaos.bindVertexArrayOES(pr.vao);
+        ligarAtributos(pr);
+      }
+    }
+    if (vaos) vaos.bindVertexArrayOES(null);
+    var malhas = [mb, me, mf];
+    for (var d = 0; d < malhas.length; d++) malhas[d].b = buffer(gl, ELEM, malhas[d].ind);
+    var ev = new Float32Array([0, -1000, 0, 0, 0, -1000, 0, 0]);
+    var evCor = new Float32Array(6);
+    var vez = 0;
+    var troca = -1000;
+    var versao = 0; // muda com evento e espinhos: só então os uniforms deles são reenviados
+    var t0 = performance.now();
+    var vivo = true;
+    var ultimo = 0;
+    var contados = 0;
+    var lentos = 0;
+    var degrau = 0;
+
+    function ligarAtributos(pr) {
+      for (var a = 0; a < 5; a++) {
+        if (a >= pr.atributos.length) {
+          gl.disableVertexAttribArray(a);
+          continue;
+        }
+        var at = pr.atributos[a];
+        gl.bindBuffer(ARRAY, at[2]);
+        gl.enableVertexAttribArray(a);
+        gl.vertexAttribPointer(a, at[1], gl.FLOAT, false, at[3], at[4]);
+      }
+    }
+
+    function tempo() {
+      return (performance.now() - t0) / 1000;
+    }
+
+    function giro(t) {
+      var f = t / VOLTA_S;
+      return DOIS_PI * (f - Math.floor(f));
+    }
+
+    // Conta os quadros lentos; a cada 120, decide se o canvas precisa de menos pixel.
+    function medir(agora) {
+      if (ultimo && degrau < FATORES_LEVES.length) {
+        contados++;
+        if (agora - ultimo > 20) lentos++;
+        if (contados === 120) {
+          if (lentos > 24) resolucao(Math.min(fator, FATORES_LEVES[degrau++]));
+          contados = 0;
+          lentos = 0;
+        }
+      }
+      ultimo = agora;
+    }
+
+    function quadro(agora) {
+      if (!vivo) return;
+      medir(agora);
+      var t = tempo();
+      var rot = giro(t);
+      var atual = null;
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      for (var k = 0; k < camadas.length; k++) {
+        var pr = camadas[k][0];
+        var m = camadas[k][1];
+        if (pr !== atual) {
+          atual = pr;
+          gl.useProgram(pr.p);
+          if (vaos) vaos.bindVertexArrayOES(pr.vao);
+          else ligarAtributos(pr);
+          gl.bindBuffer(ELEM, m.b);
+          gl.uniform1f(pr.u.uTempo, t);
+          gl.uniform1f(pr.u.uRot, rot);
+          if (pr.versao !== versao) {
+            pr.versao = versao;
+            gl.uniform4fv(pr.u.uEv, ev);
+            gl.uniform3fv(pr.u.uEvCor, evCor);
+            gl.uniform1f(pr.u.uTroca, troca);
+          }
+        }
+        if (camadas[k].length > 2) gl.uniform1f(pr.u.uModo, camadas[k][2]);
+        gl.drawElements(gl.TRIANGLES, m.ind.length, gl.UNSIGNED_SHORT, 0);
+      }
+      window.requestAnimationFrame(quadro);
+    }
+
+    // Contexto perdido (driver, memória da TV): para o laço e devolve o anel ao SVG parado.
+    canvas.addEventListener(
+      "webglcontextlost",
+      function () {
+        vivo = false;
+        if (opcoes.aoPerder) opcoes.aoPerder();
+      },
+      false,
+    );
+    gl.clearColor(0, 0, 0, 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    window.requestAnimationFrame(quadro);
+
+    return {
+      // Novo tamanho dos espinhos: parte de onde a transição anterior está agora.
+      espinhos: function (novos) {
+        var t = tempo();
+        var k = 1 - Math.pow(1 - Math.min(1, Math.max(0, (t - troca) / TROCA_S)), 3);
+        for (var j = 0; j < antes.length; j++) {
+          antes[j] += (depois[j] - antes[j]) * k;
+          depois[j] = novos[j] === undefined ? ESPINHO_MIN : novos[j];
+          for (var c = 0; c < 8; c++) {
+            comps[(j * 8 + c) * 2] = antes[j];
+            comps[(j * 8 + c) * 2 + 1] = depois[j];
+          }
+        }
+        troca = t;
+        versao++;
+        gl.bindBuffer(ARRAY, bComp);
+        gl.bufferSubData(ARRAY, 0, comps);
+      },
+      pulsos: function (n) {
+        for (var i = 0; i < ligados.length; i++) ligados[i] = 0;
+        var lista = fiosComPulso(n, geo.fios.length);
+        for (var k = 0; k < lista.length; k++) {
+          for (var c = 0; c < VERT_FIO; c++) ligados[lista[k] * VERT_FIO + c] = 1;
+        }
+        gl.bindBuffer(ARRAY, bLigado);
+        gl.bufferSubData(ARRAY, 0, ligados);
+      },
+      // Evento no ângulo da tela: acende os vizinhos do fio que está ali agora.
+      evento: function (cor, angTela) {
+        var t = tempo();
+        var i = fioNoAngulo(geo.fios, angTela, giro(t));
+        ev.set([i, t, geo.fios[i].ang, 0], vez * 4);
+        evCor.set(rgb(cor), vez * 3);
+        vez = 1 - vez;
+        versao++;
+        return i;
+      },
+    };
+  }
+
+  // Devolve o controle do anel, ou null sem WebGL (o painel fica com o SVG parado).
+  function criar(canvas, geo, opcoes) {
+    var gl = null;
+    var atributos = {
+      alpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      premultipliedAlpha: true,
+      preserveDrawingBuffer: false,
+    };
+    try {
+      gl =
+        canvas.getContext("webgl", atributos) || canvas.getContext("experimental-webgl", atributos);
+      return gl ? montarGl(gl, canvas, geo, opcoes || {}) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  window.AnelTv = {
+    ESPINHO_MAX: ESPINHO_MAX,
+    geometria: geometria,
+    vizinhos: vizinhos,
+    fioNoAngulo: fioNoAngulo,
+    cabecaDoPulso: cabecaDoPulso,
+    envelope: envelope,
+    pisca: pisca,
+    espinhoNoEvento: espinhoNoEvento,
+    comprimentos: comprimentos,
+    fiosComPulso: fiosComPulso,
+    corDoTipo: corDoTipo,
+    podeTentarWebgl: podeTentarWebgl,
+    criar: criar,
+  };
+})();
+
+/*
  * Painel da TV (#2722, desenho docs/superpowers/specs/2026-11-29-painel-da-tv-design.md), feito
  * para o navegador da TV (LG, Chromium 87, processador fraco, cookies desligados): o desenho é
- * montado UMA vez e a cada resumo só trocam textos, alturas e atributos; nada roda por quadro.
- * Perfil "tv" (user agent de TV ou `?tv`) com o giro e poucos pulsos dos fios (#3490); perfil
- * completo (PC) com giro, vidro e mais pulsos, tudo só por CSS. ES5 e XMLHttpRequest, sem
+ * montado UMA vez e a cada resumo só trocam textos, alturas e atributos. O anel é desenhado pela
+ * placa (WebGL, #3560, o módulo AnelTv acima); sem WebGL fica o anel SVG parado. Perfil "tv" (user agent de TV
+ * ou `?tv`) com poucos pulsos de ambiente (#3490); perfil completo (PC) com vidro e mais pulsos.
+ * ES5 e XMLHttpRequest, sem
  * dependência. A chave vem do caminho do link amigável (`/tv/<código>`, #3487) ou do fragmento
  * dos links antigos (`/tv#k=<chave>`) e vai no CORPO do POST ao BFF `/api/tv/resumo`; nada é
  * gravado (sem cookie nem localStorage): o link é o acesso.
@@ -16,22 +721,22 @@
   var CX = 545;
   var CY = 560;
   var RAIO = 318;
-  var N_ESPINHOS = 120;
   var ESPERA_MIN_S = 5;
   var ESPERA_MAX_S = 60;
   var RECARREGA_MS = 6 * 60 * 60 * 1000; // navegador de TV vaza memória: recomeça a cada 6 h
   var PRAZO_MS = 15000;
-  var ESPINHO_MAX = 72;
-  // Pulsos dos fios (#3490, #3512): de PULSOS_MIN a PULSOS_MAX pela carga; na TV, até
-  // PULSOS_MAX_TV. Cada pulso tem PULSO_TRECHOS pedaços que só mudam de `opacity`.
+  // Pulsos de ambiente dos fios (#3490): de PULSOS_MIN a PULSOS_MAX pela carga; na TV, até
+  // PULSOS_MAX_TV. A luz corre pelo shader (AnelTv); o anel SVG parado não tem pulso.
   var PULSOS_MIN = 3;
   var PULSOS_MAX = 14;
   var PULSOS_MAX_TV = 4;
-  var PULSO_TRECHOS = 10;
 
+  var Anel = window.AnelTv;
   var el = {};
+  var geo = null;
+  var anelGl = null;
   var espinhos = [];
-  var pulsos = [];
+  var compsEspinhos = [];
   var pulsosVivos = -1;
   var perfilTv = false;
   var barrasCarga = [];
@@ -135,68 +840,54 @@
     return c;
   }
 
-  // Gerador determinístico: o anel sai igual em toda TV e a cada recarga.
-  function sorteio(semente) {
-    var s = semente;
-    return function () {
-      s = (s * 16807) % 2147483647;
-      return s / 2147483647;
-    };
-  }
-
+  // Anel (#3560): o canvas com WebGL por baixo e, por cima, o SVG só com o miolo. Sem WebGL (ou
+  // com o contexto perdido depois) o SVG ganha os fios e os espinhos, parados.
   function montarAnel(pai) {
-    var raiz = svg(
+    geo = Anel.geometria();
+    el.anelGl = Anel.podeTentarWebgl(window) ? no("canvas", "anel-gl", pai) : null;
+    el.anel = svg(
       "svg",
       { class: "anel", viewBox: "0 0 1080 1080", width: 1080, height: 1080 },
       pai,
     );
-    var giro = svg("g", { class: "giro" }, raiz);
-    el.giro = giro;
-    var rnd = sorteio(7);
-    var N = 56;
-    for (var i = 0; i < N; i++) {
-      var a = (i / N) * Math.PI * 2;
-      var a2 = a + 1.15 + rnd() * 0.35;
-      var x1 = CX + RAIO * Math.cos(a);
-      var y1 = CY + (RAIO - 16) * Math.sin(a);
-      var x2 = CX + 120 * Math.cos(a2);
-      var y2 = CY + 134 * Math.sin(a2);
-      var c1 = [CX + 345 * Math.cos(a + 0.55), CY + 320 * Math.sin(a + 0.55)];
-      var c2 = [CX + 215 * Math.cos(a2 - 0.35), CY + 230 * Math.sin(a2 - 0.35)];
-      var p = [x1, y1, c1[0], c1[1], c2[0], c2[1], x2, y2].map(function (n) {
-        return n.toFixed(1);
+    el.miolo = svg("ellipse", { cx: CX, cy: CY, rx: 120, ry: 134, class: "miolo" }, el.anel);
+    anelGl = el.anelGl && Anel.criar(el.anelGl, geo, { centro: [CX, CY], aoPerder: anelParado });
+    if (!anelGl) anelParado();
+  }
+
+  function anelParado() {
+    anelGl = null;
+    if (el.anelGl && el.anelGl.parentNode) el.anelGl.parentNode.removeChild(el.anelGl);
+    if (espinhos.length) return;
+    for (var i = 0; i < geo.fios.length; i++) {
+      var q = geo.fios[i].p.map(function (n, k) {
+        return (n + (k % 2 ? CY : CX)).toFixed(1);
       });
-      var cor = CORES[Math.floor((i / N) * CORES.length)];
-      var d = "M" + p[0] + " " + p[1] + " C" + p.slice(2).join(" ");
-      svg("path", { d: d, stroke: cor, class: "fio" }, giro);
-      // Pulso (#3490): luz que corre o fio de fora para o miolo, como sinapse. Os trechos só
-      // nascem quando o fio liga (`ligarPulso`); o JS só liga e desliga a classe `vivo`.
-      pulsos.push({
-        pontos: [x1, y1, c1[0], c1[1], c2[0], c2[1], x2, y2],
-        cor: cor,
-        dur: 2.2 + rnd() * 1.8,
-        atraso: -rnd() * 4,
-        g: null,
-      });
+      var d = "M" + q[0] + " " + q[1] + " C" + q.slice(2).join(" ");
+      el.anel.insertBefore(svg("path", { d: d, stroke: geo.fios[i].cor, class: "fio" }), el.miolo);
     }
-    // Espinhos: a carga dos últimos 60 s em volta do anel (2 espinhos por segundo).
-    for (var j = 0; j < N_ESPINHOS; j++) {
-      var ang = (j / N_ESPINHOS) * Math.PI * 2 - Math.PI / 2;
-      var ex = Math.cos(ang);
-      var ey = Math.sin(ang);
-      var x = CX + RAIO * ex;
-      var y = CY + (RAIO - 16) * ey;
-      // Desenhado no comprimento máximo e encolhido por `scale` a partir da base (#3490): a
-      // mudança de tamanho vira transição de CSS (suave), sem trocar x2/y2 a cada resumo.
-      var linha = svg("line", { x1: x.toFixed(1), y1: y.toFixed(1), class: "espinho" }, raiz);
-      linha.setAttribute("x2", (x + ESPINHO_MAX * ex).toFixed(1));
-      linha.setAttribute("y2", (y + ESPINHO_MAX * ey).toFixed(1));
+    var max = Anel.ESPINHO_MAX;
+    for (var j = 0; j < geo.espinhos.length; j++) {
+      var e = geo.espinhos[j];
+      var x = CX + e.x;
+      var y = CY + e.y;
+      // Desenhado no comprimento máximo e encolhido por `scale` a partir da base (#3490).
+      var linha = svg("line", { x1: x.toFixed(1), y1: y.toFixed(1), class: "espinho" });
+      linha.setAttribute("x2", (x + max * Math.cos(e.ang)).toFixed(1));
+      linha.setAttribute("y2", (y + max * Math.sin(e.ang)).toFixed(1));
       linha.setAttribute("vector-effect", "non-scaling-stroke");
       linha.style.transformOrigin = x.toFixed(1) + "px " + y.toFixed(1) + "px";
-      linha.style.transform = "scale(" + (10 / ESPINHO_MAX).toFixed(3) + ")";
-      espinhos.push({ e: linha });
+      el.anel.insertBefore(linha, el.miolo);
+      espinhos.push(linha);
     }
-    svg("circle", { cx: CX, cy: CY, r: 118, class: "miolo" }, raiz);
+    escalarEspinhos();
+  }
+
+  function escalarEspinhos() {
+    for (var j = 0; j < espinhos.length; j++) {
+      var len = compsEspinhos[j] || 10;
+      espinhos[j].style.transform = "scale(" + (len / Anel.ESPINHO_MAX).toFixed(3) + ")";
+    }
   }
 
   function montarCarga(pai) {
@@ -371,12 +1062,9 @@
       // `scaleY` a partir da base, não `height`: a transição fica na GPU, leve também na TV.
       barrasCarga[b].style.transform = "scaleY(" + Math.max(0.04, v / max).toFixed(3) + ")";
     }
-    for (var j = 0; j < espinhos.length; j++) {
-      var s = espinhos[j];
-      var val = serie[serie.length - 60 + Math.floor(j / 2)] || 0;
-      var len = 10 + (val / max) * (ESPINHO_MAX - 10);
-      s.e.style.transform = "scale(" + (len / ESPINHO_MAX).toFixed(3) + ")";
-    }
+    compsEspinhos = Anel.comprimentos(serie);
+    if (anelGl) anelGl.espinhos(compsEspinhos);
+    else escalarEspinhos();
   }
 
   function atualizarAssuntos(assuntos) {
@@ -539,13 +1227,7 @@
     var n = quantosPulsos(porMinuto, perfilTv);
     if (n === pulsosVivos) return;
     pulsosVivos = n;
-    var passo = n ? pulsos.length / n : 0;
-    var ligar = {};
-    for (var i = 0; i < n; i++) ligar[Math.floor(i * passo)] = true;
-    for (var j = 0; j < pulsos.length; j++) {
-      if (ligar[j]) ligarPulso(pulsos[j]);
-      else if (pulsos[j].g) pulsos[j].g.setAttribute("class", "pulso");
-    }
+    if (anelGl) anelGl.pulsos(n);
   }
 
   // Teto por perfil; com teto 0 o perfil fica sem pulso (o piso não passa do teto).
@@ -554,69 +1236,18 @@
     return Math.min(teto, Math.max(PULSOS_MIN, Math.round(PULSOS_MIN + porMinuto / 8)));
   }
 
-  // O pulso é o fio picado em PULSO_TRECHOS pedaços que acendem e apagam em sequência, só por
-  // `opacity` (#3512): nada é redesenhado por quadro, ao contrário do `stroke-dashoffset`, que
-  // repintava o anel inteiro a cada quadro. Os pedaços nascem na primeira vez que o fio liga.
-  function ligarPulso(p) {
-    if (!p.g) {
-      p.g = svg("g", { class: "pulso", stroke: p.cor }, el.giro);
-      for (var k = 0; k < PULSO_TRECHOS; k++) {
-        var q = trechoDaCurva(p.pontos, k / PULSO_TRECHOS, (k + 1) / PULSO_TRECHOS);
-        var trecho = svg("path", { d: q }, p.g);
-        // A luz acelera e freia como antes (ease): o atraso de cada pedaço segue a curva.
-        var t = k / PULSO_TRECHOS;
-        var suave = t * t * (3 - 2 * t);
-        trecho.style.animationDuration = p.dur.toFixed(2) + "s";
-        trecho.style.animationDelay = (p.atraso + p.dur * 0.8 * suave).toFixed(2) + "s";
-      }
-    }
-    p.g.setAttribute("class", "pulso vivo");
-  }
-
-  // Pedaço [t0, t1] da cúbica (de Casteljau), como `d` de um path.
-  function trechoDaCurva(pt, t0, t1) {
-    function ponto(t) {
-      var u = 1 - t;
-      var a = u * u * u;
-      var b = 3 * u * u * t;
-      var c = 3 * u * t * t;
-      var e = t * t * t;
-      return [
-        a * pt[0] + b * pt[2] + c * pt[4] + e * pt[6],
-        a * pt[1] + b * pt[3] + c * pt[5] + e * pt[7],
-      ];
-    }
-    function derivada(t) {
-      var u = 1 - t;
-      return [
-        3 * u * u * (pt[2] - pt[0]) + 6 * u * t * (pt[4] - pt[2]) + 3 * t * t * (pt[6] - pt[4]),
-        3 * u * u * (pt[3] - pt[1]) + 6 * u * t * (pt[5] - pt[3]) + 3 * t * t * (pt[7] - pt[5]),
-      ];
-    }
-    var h = (t1 - t0) / 3;
-    var p0 = ponto(t0);
-    var p3 = ponto(t1);
-    var d0 = derivada(t0);
-    var d1 = derivada(t1);
-    var n = [p0[0], p0[1], p0[0] + d0[0] * h, p0[1] + d0[1] * h];
-    n.push(p3[0] - d1[0] * h, p3[1] - d1[1] * h, p3[0], p3[1]);
-    var s = n.map(function (v) {
-      return v.toFixed(1);
-    });
-    return "M" + s[0] + " " + s[1] + " C" + s.slice(2).join(" ");
-  }
-
   // Balões (#3490), no visual da maquete: de tempos em tempos um balão aponta um ponto do anel
   // com um número REAL do último resumo (os mesmos dos cartões; nada de evento inventado). Um só
   // elemento, reaproveitado: a cada vez só trocam textos, posição e a classe que reinicia o CSS.
-  var CORES_BALAO = {
-    FERRAMENTA: "#5ee3a1",
-    CONECTOR: "#ff9f5a",
-    SPACE: "#7a8cff",
-    MODELO: "#3ee6d1",
-    RESPOSTA: "#f5b445",
-    CARGA: "#ff7ab6",
-    CACHE: "#9b8cff",
+  // A cor de cada balão é a do tipo da maquete (#3560), a mesma com que o anel acende os fios.
+  var TIPO_DO_BALAO = {
+    FERRAMENTA: "FERRAMENTA",
+    CONECTOR: "INTEGRAÇÃO",
+    SPACE: "MENSAGEM",
+    MODELO: "ARTEFATO",
+    RESPOSTA: "APRESENTAÇÃO",
+    CARGA: "BRAIN",
+    CACHE: "MENSAGEM",
   };
   var BALAO_A_CADA_MS = 4500;
   var BALAO_LARGURA = 330;
@@ -697,7 +1328,7 @@
     if (!o.length) return;
     var item = o[balaoVez % o.length];
     balaoVez += 1 + Math.floor(Math.random() * 2);
-    var cor = CORES_BALAO[item[0]];
+    var cor = Anel.corDoTipo(TIPO_DO_BALAO[item[0]]);
     // Ponto na borda do anel, longe do topo (logo) e fora do miolo.
     var ang = (0.15 + Math.random() * 0.7) * Math.PI * (Math.random() < 0.5 ? 1 : -1) + Math.PI / 2;
     var ax = CX + (RAIO - 30) * Math.cos(ang);
@@ -728,6 +1359,7 @@
     // Reinicia a animação de entrada e saída do CSS (alternar a classe força o recomeço).
     balaoAlterna = !balaoAlterna;
     el.balao.className = balaoAlterna ? "balao vez-a" : "balao vez-b";
+    if (anelGl) anelGl.evento(cor, ang);
   }
 
   function desenhar(r) {
@@ -867,6 +1499,9 @@
     rotulo: rotulo,
     quantosPulsos: quantosPulsos,
     opcoesDeBalao: opcoesDeBalao,
+    tipoDoBalao: function (tipo) {
+      return TIPO_DO_BALAO[tipo];
+    },
   };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", iniciar);
