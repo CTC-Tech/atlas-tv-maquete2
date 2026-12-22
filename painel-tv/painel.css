@@ -114,8 +114,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #06070c; col
 .completo .vidro { background: linear-gradient(160deg, rgba(60, 66, 84, 0.5), rgba(16, 18, 26, 0.6)); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4); }
 .completo .c-tempo { background: linear-gradient(160deg, #24308f, #121a5c); }
 .completo .faixa i { transition: height 0.6s ease; }
-/* Na TV as barras saltam sem transição: 60 + 6 transições a cada resumo pesam no Chromium 87. */
-.tv .barras i, .tv .trilho-assunto i { transition: none; }
 
 /* Balões (#3490): entram piscando, ficam ~3 s e somem, como na maquete; leves nos dois perfis. */
 .balao { position: absolute; left: 0; top: 0; width: 1060px; height: 1080px; pointer-events: none; opacity: 0; will-change: opacity; }

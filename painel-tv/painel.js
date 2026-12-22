@@ -712,11 +712,10 @@
   var ESPERA_MAX_S = 60;
   var RECARREGA_MS = 6 * 60 * 60 * 1000; // navegador de TV vaza memória: recomeça a cada 6 h
   var PRAZO_MS = 15000;
-  // Pulsos de ambiente dos fios (#3490): de PULSOS_MIN a PULSOS_MAX pela carga; na TV, até
-  // PULSOS_MAX_TV. A luz corre pelo shader (AnelTv); o anel SVG parado não tem pulso.
+  // Pulsos de ambiente dos fios (#3490): de PULSOS_MIN a PULSOS_MAX pela carga, no PC e na TV
+  // (no shader o pulso é só uniform: 60 fps na TV LG com 14). O anel SVG parado não tem pulso.
   var PULSOS_MIN = 3;
   var PULSOS_MAX = 14;
-  var PULSOS_MAX_TV = 4;
 
   var Anel = window.AnelTv;
   var el = {};
@@ -1218,10 +1217,10 @@
     if (anelGl) anelGl.pulsos(n);
   }
 
-  // Teto por perfil; com teto 0 o perfil fica sem pulso (o piso não passa do teto).
+  // Mesmo teto nos dois perfis (o `tv` fica na assinatura para o teste do perfil).
   function quantosPulsos(porMinuto, tv) {
-    var teto = tv ? PULSOS_MAX_TV : PULSOS_MAX;
-    return Math.min(teto, Math.max(PULSOS_MIN, Math.round(PULSOS_MIN + porMinuto / 8)));
+    void tv;
+    return Math.min(PULSOS_MAX, Math.max(PULSOS_MIN, Math.round(PULSOS_MIN + porMinuto / 8)));
   }
 
   // Balões (#3490), no visual da maquete: de tempos em tempos um balão aponta um ponto do anel
